@@ -29,7 +29,7 @@ final class PianoBank {
                 throw new IOException("钢琴音色文件格式无效");
             }
             int count = input.readInt();
-            if (count != 14) {
+            if (count != 15) {
                 throw new IOException("钢琴音色文件不完整");
             }
             for (Sample[] tone : map) {

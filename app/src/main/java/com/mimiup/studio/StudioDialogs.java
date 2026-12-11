@@ -4,6 +4,8 @@ import android.app.AlertDialog;
 import android.content.Context;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.util.Linkify;
+import android.text.method.LinkMovementMethod;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.AdapterView;
@@ -288,7 +290,8 @@ final class StudioDialogs {
         studio.haltTransport();
         String ink = studio.colors().inkScreen ? "关闭墨水屏模式" : "开启墨水屏模式";
         choose("文件与设置", new String[]{"新建空白工程", "保存到设备", "载入设备上的工程",
-                    "导出工程文件", "打开工程文件", "导出 MIDI", ink, "操作指南"},
+                    "导出工程文件", "打开工程文件", "导出 MIDI", ink, "操作指南",
+                    "声音来源与授权"},
                 which -> {
                     switch (which) {
                         case 0: studio.newProject(); break;
@@ -299,8 +302,32 @@ final class StudioDialogs {
                         case 5: studio.createDocument(true); break;
                         case 6: studio.toggleInkScreen(); break;
                         case 7: guide(); break;
+                        case 8: attribution(); break;
                     }
                 });
+    }
+
+    private void attribution() {
+        Context context = studio;
+        LinearLayout body = panel(context);
+        TextView notice = description(context, body,
+                "随附的钢琴录音来自 FluidR3 GM、Musyng Kite 与 FatBoy。" +
+                "MIMIUP 将录音重采样并重新编排成三种钢琴音色。" +
+                "这些衍生采样依据 Creative Commons Attribution ShareAlike 3.0 许可提供。" +
+                "\n\nFluidR3 GM 原采样按 Creative Commons Attribution 3.0 US 授权。" +
+                "\nMusyng Kite 与 FatBoy 原采样按 Creative Commons Attribution ShareAlike 3.0 授权。" +
+                "\n\n采样处理时使用 MIDI.js Soundfonts 仓库中的 MP3 录音，固定版本为 044fab8。" +
+                "\n\nSoundFont 录音来源\nhttps://github.com/gleitz/midi-js-soundfonts/tree/044fab8e1456bfafc5776e86dfd6bb8697149aef" +
+                "\nFluidR3 GM 许可\nhttps://creativecommons.org/licenses/by/3.0/us/" +
+                "\nMusyng Kite 与 FatBoy 许可\nhttps://creativecommons.org/licenses/by-sa/3.0/");
+        notice.setTextSize(13);
+        notice.setTextColor(studio.colors().secondary);
+        notice.setAutoLinkMask(Linkify.WEB_URLS);
+        notice.setLinksClickable(true);
+        notice.setMovementMethod(LinkMovementMethod.getInstance());
+        notice.setTextIsSelectable(true);
+        show(builder().setTitle("声音来源与授权").setView(scroll(context, body))
+                .setPositiveButton("完成", null));
     }
 
     void library(List<ProjectFiles.Entry> entries) {

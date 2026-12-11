@@ -112,12 +112,18 @@ final class MusicProject {
         FELT("毡音钢琴", 0),
         BRIGHT("明亮立式", 1);
 
-        final String label;
+        String label;
         final int midiProgram;
 
         Tone(String label, int midiProgram) {
             this.label = label;
             this.midiProgram = midiProgram;
+        }
+
+        static {
+            WARM.label = "温润三角钢琴";
+            FELT.label = "绒毡弱音钢琴";
+            BRIGHT.label = "圆润音乐厅钢琴";
         }
     }
 

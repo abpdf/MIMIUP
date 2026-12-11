@@ -1,76 +1,124 @@
-"""Render MIMIUP's original, deterministic piano bank using the standard library."""
+"""Build MIMIUP's compact acoustic bank from CC-licensed piano recordings."""
 from array import array
-from math import exp, pi, sin
+import base64
+from json import load
 from pathlib import Path
-from random import Random
+import shutil
 from struct import pack
+import subprocess
 import sys
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 
 RATE = 22_050
-ROOTS = range(27, 106, 6)
-# Relative partials, decay scale, hammer level, and inharmonicity.
+ROOTS = range(21, 109, 6)
+MAX_NOTE_SECONDS = 2.75
+TARGET_PEAK = 10_000
+SOURCE_REPOSITORY = "gleitz/midi-js-soundfonts"
+SOURCE_REVISION = "044fab8e1456bfafc5776e86dfd6bb8697149aef"
+SAMPLE_CACHE = Path(__file__).resolve().parent / "sample-cache"
+TARGET = Path(__file__).resolve().parents[1] / "app/src/main/assets/piano.bin"
+NOTE_NAMES = ("C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B")
 TONES = (
-    ((1.0, .49, .28, .14, .12, .062, .038, .026, .012), 1.00, .042, .00027),
-    ((1.0, .31, .14, .082, .048, .025, .012, .009), .84, .024, .00022),
-    ((1.0, .64, .38, .24, .15, .100, .057, .039, .029, .017), .91, .063, .00039),
+    ("FluidR3_GM", 9400),
+    ("MusyngKite", 6900),
+    ("FatBoy", 8100),
 )
 
 
-def render(root, tone, seed):
-    partials, decay_scale, hammer, stiffness = tone
-    random = Random(seed)
-    frequency = 440 * 2 ** ((root - 69) / 12)
-    register = (root - ROOTS.start) / (ROOTS[-1] - ROOTS.start)
-    length = int(RATE * (2.35 - .85 * register))
-    sound = [0.0] * length
-    for harmonic, level in enumerate(partials, 1):
-        hz = frequency * harmonic * (1 + stiffness * harmonic * harmonic) ** .5
-        if hz > .43 * RATE:
-            break
-        phase = random.random() * 2 * pi
-        omega = 2 * pi * hz / RATE
-        decay = (.94 - .51 * register) * decay_scale / harmonic ** .48
-        damping = exp(-1 / (decay * RATE))
-        detune = 1 + (0.00066 + .00039 * register) * (1 if harmonic % 2 else -1)
-        amplitude = level / (1 + .29 * (harmonic - 1) * register)
-        for index in range(length):
-            attack = .72 * sin(index * omega + phase)
-            string = .28 * sin(index * omega * detune + phase + .62)
-            sound[index] += amplitude * (attack + string)
-            amplitude *= damping
+def note_name(pitch):
+    return f"{NOTE_NAMES[pitch % 12]}{pitch // 12 - 1}"
 
-    delay_a, delay_b = int(.022 * RATE), int(.036 * RATE)
-    attack_samples = int((.006 if seed // 128 == 1 else .0035) * RATE)
-    hammer_damping = exp(-1 / (.0065 * RATE))
-    previous_noise = 0.0
+
+def download_sample(soundfont, pitch):
+    name = note_name(pitch) + ".mp3"
+    cache = SAMPLE_CACHE / soundfont
+    cache.mkdir(parents=True, exist_ok=True)
+    target = cache / name
+    if target.is_file():
+        return target
+
+    resource = f"{soundfont}/acoustic_grand_piano-mp3/{name}"
+    raw_url = f"https://raw.githubusercontent.com/{SOURCE_REPOSITORY}/{SOURCE_REVISION}/{resource}"
+    api_url = (
+        f"https://api.github.com/repos/{SOURCE_REPOSITORY}/contents/"
+        f"{resource}?ref={SOURCE_REVISION}"
+    )
+    for url, raw in ((raw_url, True), (api_url, False)):
+        request = Request(url, headers={"User-Agent": "MIMIUP-piano-bank"})
+        if not raw:
+            request.add_header("Accept", "application/vnd.github+json")
+        try:
+            with urlopen(request, timeout=20) as response:
+                if raw:
+                    sample = response.read()
+                else:
+                    sample = base64.b64decode(load(response)["content"])
+            if len(sample) < 128 or not sample.startswith(b"ID3") and not sample.startswith(b"\xff\xfb"):
+                raise ValueError(f"Invalid MP3 sample for {soundfont} {name}")
+            target.write_bytes(sample)
+            return target
+        except (HTTPError, TimeoutError, URLError, ValueError):
+            if url == api_url:
+                raise RuntimeError(f"Could not download the {soundfont} piano sample {name}")
+
+    raise RuntimeError(f"Could not download the {soundfont} piano sample {name}")
+
+
+def render_sample(source, cutoff, ffmpeg):
+    command = (
+        ffmpeg,
+        "-v", "error",
+        "-i", str(source),
+        "-vn",
+        "-ac", "1",
+        "-ar", str(RATE),
+        "-t", str(MAX_NOTE_SECONDS),
+        "-af", f"lowpass=f={cutoff}:poles=2,afade=t=out:st=2.53:d=0.20",
+        "-f", "s16le",
+        "-acodec", "pcm_s16le",
+        "pipe:1",
+    )
+    result = subprocess.run(command, check=True, capture_output=True)
+    if len(result.stdout) < RATE * 2:
+        raise RuntimeError(f"Decoded piano sample is too short: {source.name}")
     pcm = array("h")
-    for index, value in enumerate(sound):
-        noise = random.uniform(-1, 1)
-        near = .042 * sound[index - delay_a] if index >= delay_a else 0
-        far = .028 * sound[index - delay_b] if index >= delay_b else 0
-        tone_value = value + near + far + hammer * (noise - .48 * previous_noise)
-        attack = min(1.0, index / attack_samples)
-        tail = min(1.0, (length - 1 - index) / (.15 * RATE))
-        gain = 10100 / (1 + .32 * sum(partials[1:]))
-        pcm.append(max(-30000, min(30000, round(gain * attack * tail * tone_value))))
-        hammer *= hammer_damping
-        previous_noise = noise
+    pcm.frombytes(result.stdout)
+    peak = max(abs(sample) for sample in pcm)
+    gain = TARGET_PEAK / peak
+    for index, sample in enumerate(pcm):
+        pcm[index] = min(32767, max(-32768, round(sample * gain)))
     if sys.byteorder == "little":
         pcm.byteswap()
     return pcm
 
 
 def main():
-    target = Path(__file__).resolve().parents[1] / "app/src/main/assets/piano.bin"
-    with target.open("wb") as output:
-        output.write(pack(">III", 0x4D504941, len(TONES), len(ROOTS)))
-        for index, tone in enumerate(TONES):
-            for root in ROOTS:
-                pcm = render(root, tone, index * 128 + root)
-                output.write(pack(">II", root, len(pcm)))
-                output.write(pcm.tobytes())
-    print(f"{target.name}: {target.stat().st_size:,} bytes")
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("Install FFmpeg and add ffmpeg.exe to PATH to rebuild piano samples")
+
+    TARGET.parent.mkdir(parents=True, exist_ok=True)
+    temporary = TARGET.with_name("piano.bin.tmp")
+    source_count = 0
+    try:
+        with temporary.open("wb") as output:
+            output.write(pack(">III", 0x4D504941, len(TONES), len(ROOTS)))
+            for soundfont, cutoff in TONES:
+                for pitch in ROOTS:
+                    sample_file = download_sample(soundfont, pitch)
+                    pcm = render_sample(sample_file, cutoff, ffmpeg)
+                    output.write(pack(">II", pitch, len(pcm)))
+                    output.write(pcm.tobytes())
+                    source_count += 1
+        temporary.replace(TARGET)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+    print(f"{TARGET.name}: {TARGET.stat().st_size:,} bytes")
+    print(f"Rendered {source_count} real piano samples from the pinned MIDI.js Soundfonts release.")
 
 
 if __name__ == "__main__":
